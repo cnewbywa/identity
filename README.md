@@ -48,6 +48,11 @@ The BFF exchanges the sign-in token for one with two audiences, the service and 
 arrive in `resource_access.<app>.roles`. Each service has an audience client of its own
 (`account-service`). The app is called `platform` for now.
 
+Every app's `app-admin` is a composite of the realm role `mfa-required`, which is what the MFA rules
+(at sign-in and when resetting a password) look for: an admin of any app needs a second factor. A new
+app's `app-admin` must be defined that way. `<app>-bff` has no full scope; the roles it may pass on are
+its scope mappings.
+
 `realm-platform.json` is imported when Keycloak first starts on an empty
 database; to apply a change to it locally, `task down`, delete `.data` and `task up`.
 
