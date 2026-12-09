@@ -167,6 +167,23 @@ try:
         ids[name] = headers["Location"].rsplit("/", 1)[1]
         if opts["admin"]:
             call("POST", f"{admin}/users/{ids[name]}/role-mappings/realm", token, [role])
+    # A password-only app-admin must not be able to get a token without the second factor.
+    token_url = f"{base}/realms/platform/protocol/openid-connect/token"
+    for client in ({"client_id": "admin-cli"}, {"client_id": "bff", "client_secret": env["BFF_CLIENT_SECRET"]}):
+        status, answer, _ = call("POST", token_url, form={**client, "grant_type": "password", "username": "check-admin", "password": password})
+        check(f"{client['client_id']} cannot sign in with a password alone", status == 400 and "unauthorized_client" in str(answer), f"{status} {str(answer)[:120]}")
+    # Resetting a password by email must lead to the same second factor as signing in does.
+    _, realm, _ = call("GET", admin, token)
+    check("the realm uses the reset flow with the second factor", realm.get("resetCredentialsFlow") == "reset-credentials-mfa", realm.get("resetCredentialsFlow"))
+    for flow, condition in (("reset-credentials-mfa admin factor", "admin-role"), ("reset-credentials-mfa user factor", "not-admin-role")):
+        _, steps, _ = call("GET", f"{admin}/authentication/flows/{urllib.parse.quote(flow)}/executions", token)
+        names = [x.get("providerId") for x in steps] if isinstance(steps, list) else []
+        required = [x for x in steps if x.get("providerId") == "auth-otp-form" and x.get("requirement") == "REQUIRED"] if names else []
+        check(f"the reset asks {condition} users for the code", names[:1] == ["conditional-user-role"] and "auth-otp-form" in names and required, str(names))
+    _, top, _ = call("GET", f"{admin}/authentication/flows/reset-credentials-mfa/executions", token)
+    check("the reset flow runs both factor steps after the new password",
+          [x.get("displayName") for x in top if x.get("level") == 0][-2:] == ["reset-credentials-mfa admin factor", "reset-credentials-mfa user factor"],
+          str([x.get("displayName") for x in top if x.get("level") == 0]))
     result = login("check-user")
     check("a user without MFA signs straight in", result == "code", result)
     if result == "code":
