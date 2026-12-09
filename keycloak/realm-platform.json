@@ -276,10 +276,22 @@
       "platform": [
         {
           "name": "app-admin",
-          "description": "Administrator of the platform app; MFA is required."
+          "description": "Administrator of the platform app; MFA is required.",
+          "composite": true,
+          "composites": {
+            "realm": [
+              "mfa-required"
+            ]
+          }
         }
       ]
-    }
+    },
+    "realm": [
+      {
+        "name": "mfa-required",
+        "description": "Held through the app-admin role of every app (a composite): whoever has it needs a second factor."
+      }
+    ]
   },
   "clients": [
     {
@@ -338,7 +350,8 @@
             "access.token.claim": "true"
           }
         }
-      ]
+      ],
+      "fullScopeAllowed": false
     },
     {
       "clientId": "account-service",
@@ -383,17 +396,27 @@
     {
       "alias": "admin-role",
       "config": {
-        "condUserRole": "platform.app-admin",
+        "condUserRole": "mfa-required",
         "negate": "false"
       }
     },
     {
       "alias": "not-admin-role",
       "config": {
-        "condUserRole": "platform.app-admin",
+        "condUserRole": "mfa-required",
         "negate": "true"
       }
     }
   ],
-  "resetCredentialsFlow": "reset-credentials-mfa"
+  "resetCredentialsFlow": "reset-credentials-mfa",
+  "clientScopeMappings": {
+    "platform": [
+      {
+        "client": "platform-bff",
+        "roles": [
+          "app-admin"
+        ]
+      }
+    ]
+  }
 }
