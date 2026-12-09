@@ -36,8 +36,24 @@ breaks sign-in.
 
 ## The realm
 
-One realm, `platform`, for all apps. Each app is its own client in it, with its own redirect URIs and
-token-exchange settings. `realm-platform.json` is imported when Keycloak first starts on an empty
+One realm, `platform`, for all apps. An app brings two clients, named after the app and not after the
+implementation, so Micronaut and Spring use the same ones:
+
+| Client | What |
+| --- | --- |
+| `<app>-bff` | The confidential login client of the app's BFF: redirect URIs, PKCE, token exchange |
+| `<app>` | The app's resource client (bearer only). It holds the app's roles, such as the client role `app-admin`, so an admin of one app has no rights in another |
+
+The BFF exchanges the sign-in token for one with two audiences, the service and `<app>`; the roles
+arrive in `resource_access.<app>.roles`. Each service has an audience client of its own
+(`account-service`). The app is called `platform` for now.
+
+Every app's `app-admin` is a composite of the realm role `mfa-required`, which is what the MFA rules
+(at sign-in and when resetting a password) look for: an admin of any app needs a second factor. A new
+app's `app-admin` must be defined that way. `<app>-bff` has no full scope; the roles it may pass on are
+its scope mappings.
+
+`realm-platform.json` is imported when Keycloak first starts on an empty
 database; to apply a change to it locally, `task down`, delete `.data` and `task up`.
 
 `task check` signs in as test users (and removes them again) to check the realm: client secret, the

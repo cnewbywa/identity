@@ -28,7 +28,7 @@ def check(name, ok, detail=""):
 
 
 def call(method, url, token=None, body=None, form=None):
-    data = json.dumps(body).encode() if body is not None else urllib.parse.urlencode(form).encode() if form else None
+    data = json.dumps(body).encode() if body is not None else urllib.parse.urlencode(form, doseq=True).encode() if form else None
     req = urllib.request.Request(url, data=data, method=method)
     if token:
         req.add_header("Authorization", f"Bearer {token}")
@@ -59,11 +59,11 @@ def login(username, otp_secret=None):
     # Cookies are kept by hand: only Keycloak's are needed, for one sign-in.
     cookies = {}
     opener = urllib.request.build_opener(NoRedirect)
-    q = urllib.parse.urlencode({"client_id": "bff", "redirect_uri": redirect, "response_type": "code", "scope": "openid",
+    q = urllib.parse.urlencode({"client_id": "platform-bff", "redirect_uri": redirect, "response_type": "code", "scope": "openid",
                                 "code_challenge": challenge, "code_challenge_method": "S256"})
 
     def send(url, form=None):
-        req = urllib.request.Request(url, data=urllib.parse.urlencode(form).encode() if form else None)
+        req = urllib.request.Request(url, data=urllib.parse.urlencode(form, doseq=True).encode() if form else None)
         req.add_header("Cookie", "; ".join(f"{k}={v}" for k, v in cookies.items()))
         try:
             r = opener.open(req, timeout=20)
@@ -102,10 +102,11 @@ def claims(jwt):
     return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
 
 
-def token_exchange():
-    """What the BFF does: redeem the code, then swap the token for one meant for one service."""
+def token_exchange(username, full_checks=False):
+    """What the BFF does: redeem the code, then swap the token for one meant for one service of the app.
+    Returns the claims of the exchanged token."""
     url = f"{base}/realms/platform/protocol/openid-connect/token"
-    client = {"client_id": "bff", "client_secret": env["BFF_CLIENT_SECRET"]}
+    client = {"client_id": "platform-bff", "client_secret": env["BFF_CLIENT_SECRET"]}
     status, tokens, _ = call("POST", url, form={**client, "grant_type": "authorization_code", "code": last_code[0],
                                                 "redirect_uri": redirect, "code_verifier": verifier})
     if status != 200:
@@ -113,24 +114,33 @@ def token_exchange():
     kind = "urn:ietf:params:oauth:token-type:access_token"
     swap = {**client, "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
             "subject_token": tokens["access_token"], "subject_token_type": kind, "requested_token_type": kind}
-    status, exchanged, _ = call("POST", url, form={**swap, "audience": "account-service"})
+    # The service and the app: the app's roles (resource_access.platform) come with the second audience.
+    status, exchanged, _ = call("POST", url, form={**swap, "audience": ["account-service", "platform"]})
     if status != 200:
-        return check("the bff exchanges a token for account-service", False, f"{status} {exchanged}")
+        return check(f"the bff exchanges a token for account-service and the app ({username})", False, f"{status} {exchanged}")
     got = claims(exchanged["access_token"])
-    # The sign-in token already names account-service, so the audience alone would not show that
-    # anything happened: a new token must have been issued, and other audiences must be refused.
-    check("the exchange issues a new token", got.get("jti") != claims(tokens["access_token"]).get("jti"), got.get("jti"))
-    refused, answer, _ = call("POST", url, form={**swap, "audience": "broker"})
-    check("an audience the person has no access to is refused", refused == 400, f"{refused} {str(answer)[:120]}")
-    # Keycloak's own account client is reachable through the default roles: asking for it must give a
-    # token for it and not for account-service, which shows the audience parameter is honoured.
-    status, other, _ = call("POST", url, form={**swap, "audience": "account"})
-    other_aud = claims(other["access_token"]).get("aud") if status == 200 else status
-    check("the exchange narrows the token to the audience asked for", other_aud == "account", other_aud)
-    check("the exchanged token is for account-service only", got.get("aud") == "account-service", got.get("aud"))
-    check("the exchanged token keeps the person and their username",
-          got.get("sub") == claims(tokens["access_token"]).get("sub") and got.get("preferred_username") == "check-user",
-          str({k: got.get(k) for k in ("sub", "preferred_username")}))
+    if full_checks:
+        # The sign-in token already names account-service, so the audience alone would not show that
+        # anything happened: a new token must have been issued, and other audiences must be refused.
+        check("the exchange issues a new token", got.get("jti") != claims(tokens["access_token"]).get("jti"), got.get("jti"))
+        refused, answer, _ = call("POST", url, form={**swap, "audience": "broker"})
+        check("an audience the person has no access to is refused", refused == 400, f"{refused} {str(answer)[:120]}")
+        # Asking for the app alone must give a token for it and not for account-service, which shows
+        # the audience parameter is honoured.
+        status, other, _ = call("POST", url, form={**swap, "audience": "platform"})
+        other_aud = claims(other["access_token"]).get("aud") if status == 200 else status
+        check("the exchange narrows the token to the audience asked for", other_aud == "platform", other_aud)
+        aud = got.get("aud")
+        check("the exchanged token is for the service and the app only",
+              sorted(aud if isinstance(aud, list) else [aud]) == ["account-service", "platform"], aud)
+        check("the exchanged token keeps the person and their username",
+              got.get("sub") == claims(tokens["access_token"]).get("sub") and got.get("preferred_username") == username,
+              str({k: got.get(k) for k in ("sub", "preferred_username")}))
+    return got
+
+
+def app_roles(token_claims):
+    return (token_claims.get("resource_access") or {}).get("platform", {}).get("roles", [])
 
 
 _, tok, _ = call("POST", f"{base}/realms/master/protocol/openid-connect/token",
@@ -138,62 +148,113 @@ _, tok, _ = call("POST", f"{base}/realms/master/protocol/openid-connect/token",
 token = tok["access_token"]
 admin = f"{base}/admin/realms/platform"
 
-_, clients, _ = call("GET", f"{admin}/clients?clientId=bff", token)
+_, clients, _ = call("GET", f"{admin}/clients?clientId=platform-bff", token)
 _, secret, _ = call("GET", f"{admin}/clients/{clients[0]['id']}/client-secret", token)
-check("bff client secret comes from BFF_CLIENT_SECRET", secret["value"] == env["BFF_CLIENT_SECRET"])
+check("platform-bff client secret comes from BFF_CLIENT_SECRET", secret["value"] == env["BFF_CLIENT_SECRET"])
 _, scopes, _ = call("GET", f"{admin}/clients/{clients[0]['id']}/default-client-scopes", token)
-check("bff has the standard scopes", {"profile", "email", "roles"} <= {s["name"] for s in scopes})
-check("bff access tokens get the account-service audience",
-      any(m["name"] == "account-service-audience" for m in clients[0].get("protocolMappers", [])))
+check("platform-bff has the standard scopes", {"profile", "email", "roles"} <= {s["name"] for s in scopes})
+mappers = {m["name"] for m in clients[0].get("protocolMappers", [])}
+check("platform-bff access tokens get the account-service and the app's audience",
+      {"account-service-audience", "platform-audience"} <= mappers)
 
 otp_secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"[:20]
 users = {
     "check-admin": {"admin": True, "otp": False},
     "check-user": {"admin": False, "otp": False},
     "check-mfa": {"admin": False, "otp": True},
+    "check-admin-mfa": {"admin": True, "otp": True},
+    "check-other": {"admin": False, "otp": True},  # an admin of another app only
 }
 ids = {}
+other_client = None
+
+
+def must(what, answer):
+    """A step of the setup that has to work, or the checks after it would test nothing."""
+    if not 200 <= answer[0] < 300:
+        sys.exit(f"setup failed: {what}: {answer[0]} {str(answer[1])[:200]}")
+    return answer
+
+
+# Leftovers of a killed run would make the creations below fail.
+for name in users:
+    _, found, _ = call("GET", f"{admin}/users?username={name}&exact=true", token)
+    for u in found if isinstance(found, list) else []:
+        call("DELETE", f"{admin}/users/{u['id']}", token)
+_, stale, _ = call("GET", f"{admin}/clients?clientId=check-other-app", token)
+for c in stale if isinstance(stale, list) else []:
+    call("DELETE", f"{admin}/clients/{c['id']}", token)
 try:
-    _, role, _ = call("GET", f"{admin}/roles/app-admin", token)
+    _, platform_client, _ = call("GET", f"{admin}/clients?clientId=platform", token)
+    _, role, _ = call("GET", f"{admin}/clients/{platform_client[0]['id']}/roles/app-admin", token)
     for name, opts in users.items():
         body = {"username": name, "email": f"{name}@example.test", "enabled": True, "emailVerified": True,
                 "credentials": [{"type": "password", "value": password, "temporary": False}]}
         if opts["otp"]:
             body["credentials"].append({"type": "otp", "secretData": json.dumps({"value": otp_secret}),
                                         "credentialData": json.dumps({"subType": "totp", "digits": 6, "counter": 0, "period": 30, "algorithm": "HmacSHA1"})})
-        status, _, headers = call("POST", f"{admin}/users", token, body)
-        if status != 201:
-            sys.exit(f"could not create {name}: {status} {_}")
+        _, _, headers = must(f"create {name}", call("POST", f"{admin}/users", token, body))
         ids[name] = headers["Location"].rsplit("/", 1)[1]
         if opts["admin"]:
-            call("POST", f"{admin}/users/{ids[name]}/role-mappings/realm", token, [role])
+            must(f"make {name} an app-admin",
+                 call("POST", f"{admin}/users/{ids[name]}/role-mappings/clients/{platform_client[0]['id']}", token, [role]))
     # A password-only app-admin must not be able to get a token without the second factor.
     token_url = f"{base}/realms/platform/protocol/openid-connect/token"
-    for client in ({"client_id": "admin-cli"}, {"client_id": "bff", "client_secret": env["BFF_CLIENT_SECRET"]}):
+    for client in ({"client_id": "admin-cli"}, {"client_id": "platform-bff", "client_secret": env["BFF_CLIENT_SECRET"]}):
         status, answer, _ = call("POST", token_url, form={**client, "grant_type": "password", "username": "check-admin", "password": password})
         check(f"{client['client_id']} cannot sign in with a password alone", status == 400 and "unauthorized_client" in str(answer), f"{status} {str(answer)[:120]}")
     # Resetting a password by email must lead to the same second factor as signing in does.
     _, realm, _ = call("GET", admin, token)
     check("the realm uses the reset flow with the second factor", realm.get("resetCredentialsFlow") == "reset-credentials-mfa", realm.get("resetCredentialsFlow"))
-    for flow, condition in (("reset-credentials-mfa admin factor", "admin-role"), ("reset-credentials-mfa user factor", "not-admin-role")):
+    for flow, condition, negate in (("reset-credentials-mfa admin factor", "admin-role", "false"), ("reset-credentials-mfa user factor", "not-admin-role", "true")):
         _, steps, _ = call("GET", f"{admin}/authentication/flows/{urllib.parse.quote(flow)}/executions", token)
         names = [x.get("providerId") for x in steps] if isinstance(steps, list) else []
         required = [x for x in steps if x.get("providerId") == "auth-otp-form" and x.get("requirement") == "REQUIRED"] if names else []
         check(f"the reset asks {condition} users for the code", names[:1] == ["conditional-user-role"] and "auth-otp-form" in names and required, str(names))
+        config_id = next((x.get("authenticationConfig") for x in steps if x.get("providerId") == "conditional-user-role"), None)
+        _, config, _ = call("GET", f"{admin}/authentication/config/{config_id}", token) if config_id else (0, {}, None)
+        settings = config.get("config", {}) if isinstance(config, dict) else {}
+        check(f"the reset's {condition} condition is the second-factor role, {'not ' if negate == 'true' else ''}negated",
+              settings.get("condUserRole") == "mfa-required" and settings.get("negate") == negate, str(settings))
     _, top, _ = call("GET", f"{admin}/authentication/flows/reset-credentials-mfa/executions", token)
     check("the reset flow runs both factor steps after the new password",
           [x.get("displayName") for x in top if x.get("level") == 0][-2:] == ["reset-credentials-mfa admin factor", "reset-credentials-mfa user factor"],
           str([x.get("displayName") for x in top if x.get("level") == 0]))
+    # Another app's admin: a client of its own with an app-admin role, which must mean nothing here
+    # except that it needs a second factor too (it is a composite of mfa-required, as every app's is).
+    _, _, headers = must("create the other app's client", call("POST", f"{admin}/clients", token, {"clientId": "check-other-app", "bearerOnly": True}))
+    other_client = headers["Location"].rsplit("/", 1)[1]
+    must("create its app-admin role", call("POST", f"{admin}/clients/{other_client}/roles", token, {"name": "app-admin"}))
+    _, other_role, _ = must("read its app-admin role", call("GET", f"{admin}/clients/{other_client}/roles/app-admin", token))
+    _, mfa_role, _ = must("read mfa-required", call("GET", f"{admin}/roles/mfa-required", token))
+    must("make its app-admin a composite of mfa-required", call("POST", f"{admin}/roles-by-id/{other_role['id']}/composites", token, [mfa_role]))
+    must("make check-other its admin", call("POST", f"{admin}/users/{ids['check-other']}/role-mappings/clients/{other_client}", token, [other_role]))
     result = login("check-user")
     check("a user without MFA signs straight in", result == "code", result)
     if result == "code":
-        token_exchange()
+        got = token_exchange("check-user", full_checks=True)
+        check("an ordinary user's token has no app-admin role", got is not None and "app-admin" not in app_roles(got), str(got and got.get("resource_access")))
+    result = login("check-other")
+    check("an admin of another app is asked for the code too", result == "totp-prompt", result)
+    result = login("check-other", otp_secret)
+    check("an admin of another app signs in with the code", result == "code", result)
+    if result == "code":
+        got = token_exchange("check-other")
+        check("an admin of another app has no app-admin role here", got is not None and "app-admin" not in app_roles(got), str(got and got.get("resource_access")))
+        check("the exchanged token carries nothing of the other app", got is not None and "check-other-app" not in (got.get("resource_access") or {}), str(got and got.get("resource_access")))
+    result = login("check-admin-mfa", otp_secret)
+    check("an app-admin with TOTP signs in with the code", result == "code", result)
+    if result == "code":
+        got = token_exchange("check-admin-mfa")
+        check("an app-admin's token carries the app-admin role", got is not None and "app-admin" in app_roles(got), str(got and got.get("resource_access")))
     result = login("check-admin")
     check("an app-admin without MFA must set up TOTP", result == "totp-setup", result)
     check("a user with TOTP is asked for the code", login("check-mfa") == "totp-prompt")
     result = login("check-mfa", otp_secret)
     check("a user with TOTP signs in with the code", result == "code", result)
 finally:
+    if other_client:
+        call("DELETE", f"{admin}/clients/{other_client}", token)
     for uid in ids.values():
         call("DELETE", f"{admin}/users/{uid}", token)
 

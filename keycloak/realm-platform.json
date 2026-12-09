@@ -272,17 +272,31 @@
     }
   ],
   "roles": {
+    "client": {
+      "platform": [
+        {
+          "name": "app-admin",
+          "description": "Administrator of the platform app; MFA is required.",
+          "composite": true,
+          "composites": {
+            "realm": [
+              "mfa-required"
+            ]
+          }
+        }
+      ]
+    },
     "realm": [
       {
-        "name": "app-admin",
-        "description": "Application administrator; MFA is required."
+        "name": "mfa-required",
+        "description": "Held through the app-admin role of every app (a composite): whoever has it needs a second factor."
       }
     ]
   },
   "clients": [
     {
-      "clientId": "bff",
-      "name": "BFF",
+      "clientId": "platform-bff",
+      "name": "platform: BFF (login)",
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,
@@ -324,8 +338,20 @@
             "id.token.claim": "false",
             "access.token.claim": "true"
           }
+        },
+        {
+          "name": "platform-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "platform",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
         }
-      ]
+      ],
+      "fullScopeAllowed": false
     },
     {
       "clientId": "account-service",
@@ -345,6 +371,13 @@
       "serviceAccountsEnabled": false,
       "protocol": "openid-connect",
       "fullScopeAllowed": false
+    },
+    {
+      "clientId": "platform",
+      "name": "platform (the app's resource client; holds its roles)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "bearerOnly": true
     }
   ],
   "components": {
@@ -363,17 +396,27 @@
     {
       "alias": "admin-role",
       "config": {
-        "condUserRole": "app-admin",
+        "condUserRole": "mfa-required",
         "negate": "false"
       }
     },
     {
       "alias": "not-admin-role",
       "config": {
-        "condUserRole": "app-admin",
+        "condUserRole": "mfa-required",
         "negate": "true"
       }
     }
   ],
-  "resetCredentialsFlow": "reset-credentials-mfa"
+  "resetCredentialsFlow": "reset-credentials-mfa",
+  "clientScopeMappings": {
+    "platform": [
+      {
+        "client": "platform-bff",
+        "roles": [
+          "app-admin"
+        ]
+      }
+    ]
+  }
 }
