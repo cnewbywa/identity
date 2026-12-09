@@ -1,0 +1,41 @@
+version: "3"
+
+includes:
+  common:
+    taskfile: ../.github/taskfiles/common.yml
+    flatten: true
+
+vars:
+  COMPOSE: 'docker compose -f "{{.TASKFILE_DIR}}/compose.yml"'
+
+tasks:
+  default:
+    silent: true
+    cmds:
+      - task --list
+
+  env:
+    desc: Create the local secrets and certificates if they do not exist
+    cmds:
+      - 'bash "{{.TASKFILE_DIR}}/scripts/init-env.sh"'
+
+  up:
+    desc: Start Keycloak and Mailpit (the apps' "task up" does this too)
+    deps: [env]
+    cmds:
+      - '{{.COMPOSE}} up --detach --wait --wait-timeout 300'
+
+  down:
+    desc: Stop the identity platform
+    cmds:
+      - '{{.COMPOSE}} down --remove-orphans'
+
+  logs:
+    desc: Follow the logs
+    cmds:
+      - '{{.COMPOSE}} logs --follow'
+
+  check:
+    desc: Check the realm by signing in (needs "task up")
+    cmds:
+      - python3 -I "{{.TASKFILE_DIR}}/scripts/check-keycloak.py"

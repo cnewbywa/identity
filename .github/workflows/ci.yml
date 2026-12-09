@@ -1,0 +1,49 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  repo:
+    uses: cnewbywa/.github/.github/workflows/repo-checks.yml@main
+  validate:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate the Compose file
+        run: |
+          scripts/init-env.sh
+          docker compose config --quiet
+  scripts:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/test-init.sh
+  keycloak:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start Keycloak with the realm
+        run: |
+          scripts/init-env.sh
+          docker compose up --detach --wait --wait-timeout 300
+      - name: Check the realm by signing in
+        run: python3 -I scripts/check-keycloak.py
+      - name: Logs
+        if: failure()
+        run: docker compose logs
+  codeql:
+    permissions:
+      contents: read
+      security-events: write
+    uses: cnewbywa/.github/.github/workflows/codeql.yml@main
+    with:
+      languages: '["actions"]'

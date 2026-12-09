@@ -1,0 +1,2 @@
+# Scripts and files mounted into containers keep LF on every checkout; a CR breaks them.
+* text=auto eol=lf

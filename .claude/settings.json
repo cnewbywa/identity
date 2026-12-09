@@ -1,0 +1,14 @@
+{
+  "extraKnownMarketplaces": {
+    "platform-skills": {
+      "source": {
+        "source": "github",
+        "repo": "cnewbywa/ai-skills"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "core@platform-skills": true,
+    "review@platform-skills": true
+  }
+}

@@ -1,0 +1,23 @@
+name: AI review
+on:
+  pull_request:
+    types: [opened, ready_for_review, reopened, labeled]
+permissions: {}
+jobs:
+  review:
+    # Own branches only (never forks), no Renovate or Dependabot. Drafts are skipped unless
+    # the ai-review label is added, which runs the review on demand.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'renovate[bot]' &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      ((github.event.action == 'labeled' && github.event.label.name == 'ai-review') ||
+      (github.event.action != 'labeled' && !github.event.pull_request.draft))
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      id-token: write
+    uses: cnewbywa/.github/.github/workflows/ai-review.yml@main
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
