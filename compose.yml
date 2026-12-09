@@ -3,6 +3,7 @@
 # .env (created by scripts/init-env.sh).
 name: platform-identity
 
+# For local development only: Keycloak runs in development mode.
 x-hardened: &hardened
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
@@ -13,10 +14,14 @@ x-hardened: &hardened
 # Keycloak. Port 8443, because the apps' own entrances use 443.
 x-keycloak-url: &keycloak-url https://auth.localtest.me:8443
 
-# Apps join this network to reach Keycloak at that address.
+# Apps join the default network to reach Keycloak at that address, so only Keycloak sits on it:
+# the database and Mailpit have networks of their own, shared with Keycloak alone.
 networks:
   default:
     name: platform-identity
+  db:
+    internal: true
+  mail: {}
 
 services:
   # Not just "postgres": the apps join this network, and their own "postgres" would share the name.
@@ -24,6 +29,9 @@ services:
     <<: *hardened
     image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    networks: [db]
+    mem_limit: 512m
+    pids_limit: 200
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run task env (or scripts/init-env.sh)}
       KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?run task env (or scripts/init-env.sh)}
@@ -70,7 +78,10 @@ services:
     networks:
       default:
         aliases: [auth.localtest.me]
+      db: {}
+      mail: {}
     mem_limit: 1g
+    pids_limit: 500
     healthcheck:
       # The image has no curl: speak HTTP to the management port with bash.
       test:
@@ -90,6 +101,9 @@ services:
     ports:
       - "127.0.0.1:1025:1025"
       - "127.0.0.1:8025:8025"
+    networks: [mail]
+    mem_limit: 256m
+    pids_limit: 100
     read_only: true
     tmpfs: [/tmp]
     healthcheck:
